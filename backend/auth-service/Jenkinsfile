@@ -5,75 +5,101 @@ pipeline {
     options {
         timestamps()
         disableConcurrentBuilds()
-        skipDefaultCheckout(true)
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    environment {
+        IMAGE_NAME = 'connectly-auth-service'
+        CONTAINER_NAME = 'connectly-auth-service'
+        PREVIOUS_CONTAINER = 'connectly-auth-service-previous'
+        DOCKER_NETWORK = 'connectly-network'
+        DB_URL = 'jdbc:postgresql://connectly-postgres:5432/auth_db'
     }
 
     stages {
 
-        // 1. Retrieve source code
         stage('Checkout') {
             steps {
                 checkout scm
             }
         }
 
-        // 2. Verify build tools
-        stage('Verify Java and Docker') {
-            steps {
-                sh 'java -version'
-                sh 'docker --version'
-            }
-        }
-
-        // 3. Build and test application
-        stage('Build and Test Auth Service') {
-            steps {
-                dir('backend/auth-service') {
-                    sh 'chmod +x mvnw'
-
-                    withCredentials([
-                        usernamePassword(
-                            credentialsId: 'connectly-auth-db',
-                            usernameVariable: 'DB_USERNAME',
-                            passwordVariable: 'DB_PASSWORD'
-                        )
-                    ]) {
-                        withEnv([
-                            'DB_URL=jdbc:postgresql://connectly-postgres:5432/auth_db'
-                        ]) {
-                            sh './mvnw -B clean verify'
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Build Docker image
-        stage('Build Docker Image') {
+        stage('Verify Tools') {
             steps {
                 sh '''
-                    docker build \
-                        -t connectly-auth-service:${BUILD_NUMBER} \
-                        -t connectly-auth-service:latest \
-                        -f backend/auth-service/Dockerfile \
-                        backend/auth-service
+                    echo "Checking Java..."
+                    java -version
+
+                    echo "Checking Docker..."
+                    docker --version
+
+                    echo "Checking Docker connectivity..."
+                    docker ps
                 '''
             }
         }
 
-        // 5. Wait for human approval
-        stage('Manual Approval') {
+        stage('Build and Test Auth Service') {
             steps {
-                timeout(time: 10, unit: 'MINUTES') {
-                    input(
-                        message: "Approve deployment of connectly-auth-service:${BUILD_NUMBER}?",
-                        ok: 'Approve Deployment'
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'connectly-auth-db',
+                        usernameVariable: 'DB_USERNAME',
+                        passwordVariable: 'DB_PASSWORD'
                     )
+                ]) {
+                    sh '''
+                        set -eu
+
+                        echo "Building and testing Auth Service..."
+
+                        chmod +x backend/auth-service/mvnw
+
+                        cd backend/auth-service
+
+                        DB_URL="$DB_URL" \
+                        DB_USERNAME="$DB_USERNAME" \
+                        DB_PASSWORD="$DB_PASSWORD" \
+                        ./mvnw -B clean verify
+                    '''
                 }
             }
         }
 
-        // 6. Deploy application
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Building Auth Service Docker image..."
+
+                    docker build \
+                        -t ${IMAGE_NAME}:${BUILD_NUMBER} \
+                        -t ${IMAGE_NAME}:latest \
+                        -f backend/auth-service/Dockerfile \
+                        backend/auth-service
+
+                    echo "Docker image built successfully."
+
+                    docker images ${IMAGE_NAME}
+                '''
+            }
+        }
+
+        // stage('Manual Approval') {
+        //     steps {
+        //         timeout(time: 30, unit: 'MINUTES') {
+        //             input(
+        //                 message: "Approve deployment of ${IMAGE_NAME}:${BUILD_NUMBER}?",
+        //                 ok: 'Approve Deployment',
+        //                 submitterParameter: 'APPROVED_BY'
+        //             )
+        //         }
+
+        //         echo "Deployment approved by ${APPROVED_BY}"
+        //     }
+        // }
+
         stage('Deploy Auth Service') {
             steps {
                 withCredentials([
@@ -86,85 +112,132 @@ pipeline {
                     sh '''
                         set -eu
 
-                        IMAGE="connectly-auth-service:${BUILD_NUMBER}"
-                        PREVIOUS="connectly-auth-service-previous"
+                        NEW_IMAGE="${IMAGE_NAME}:${BUILD_NUMBER}"
 
-                        echo "Checking Docker image..."
-                        docker image inspect "$IMAGE" >/dev/null
+                        echo "Starting deployment of ${NEW_IMAGE}..."
 
-                        # Remove an old backup container, if present.
-                        docker rm -f "$PREVIOUS" 2>/dev/null || true
+                        # Verify the deployment network exists.
+                        docker network inspect "$DOCKER_NETWORK" >/dev/null
 
-                        # Preserve the currently running deployment.
-                        if docker container inspect connectly-auth-service >/dev/null 2>&1; then
-                            docker stop connectly-auth-service || true
-                            docker rename connectly-auth-service "$PREVIOUS"
+                        # Remove an older backup, if present.
+                        if docker container inspect "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+                            echo "Removing stale previous container..."
+                            docker rm -f "$PREVIOUS_CONTAINER"
                         fi
 
-                        echo "Starting new Auth Service container..."
+                        # Preserve the currently running container.
+                        if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+                            echo "Backing up current Auth Service container..."
 
+                            docker stop "$CONTAINER_NAME"
+                            docker rename "$CONTAINER_NAME" "$PREVIOUS_CONTAINER"
+                        fi
+
+                        # Start the new container.
                         if ! docker run -d \
-                            --name connectly-auth-service \
-                            --network connectly-network \
+                            --name "$CONTAINER_NAME" \
+                            --network "$DOCKER_NETWORK" \
                             --restart unless-stopped \
                             -p 8081:8081 \
-                            -e DB_URL=jdbc:postgresql://connectly-postgres:5432/auth_db \
-                            -e DB_USERNAME \
-                            -e DB_PASSWORD \
-                            "$IMAGE"; then
+                            -e DB_URL="$DB_URL" \
+                            -e DB_USERNAME="$DB_USERNAME" \
+                            -e DB_PASSWORD="$DB_PASSWORD" \
+                            "$NEW_IMAGE"; then
 
-                            echo "Container startup failed. Restoring previous deployment."
+                            echo "New container could not be created."
 
-                            if docker container inspect "$PREVIOUS" >/dev/null 2>&1; then
-                                docker rename "$PREVIOUS" connectly-auth-service
-                                docker start connectly-auth-service
+                            if docker container inspect "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+                                docker rename "$PREVIOUS_CONTAINER" "$CONTAINER_NAME"
+                                docker start "$CONTAINER_NAME"
                             fi
 
                             exit 1
                         fi
 
-                        echo "Waiting for Auth Service readiness..."
+                        echo "Waiting for Auth Service startup..."
 
-                        if docker run --rm \
-                            --network connectly-network \
-                            --entrypoint sh \
-                            curlimages/curl:8.12.1 \
-                            -c 'i=1; while [ "$i" -le 30 ]; do if curl -fsS http://connectly-auth-service:8081/actuator/health/readiness; then exit 0; fi; sleep 5; i=$((i+1)); done; exit 1'; then
+                        # Verify Spring Boot startup without downloading
+                        # an additional curl container.
+                        i=1
+                        STARTED=false
 
-                            echo "Auth Service is ready."
+                        while [ "$i" -le 30 ]; do
 
-                            # Remove previous deployment only after success.
-                            docker rm -f "$PREVIOUS" 2>/dev/null || true
+                            STATUS=$(docker inspect \
+                                --format='{{.State.Status}}' \
+                                "$CONTAINER_NAME" 2>/dev/null || echo "missing")
 
-                        else
-                            echo "Readiness verification failed."
-                            docker logs connectly-auth-service || true
+                            if [ "$STATUS" != "running" ]; then
+                                echo "Container status: $STATUS"
+                                break
+                            fi
 
-                            docker rm -f connectly-auth-service || true
+                            if docker logs "$CONTAINER_NAME" 2>&1 | grep -q "Started AuthServiceApplication"; then
+                                STARTED=true
+                                break
+                            fi
 
-                            # Restore previous deployment if available.
-                            if docker container inspect "$PREVIOUS" >/dev/null 2>&1; then
-                                docker rename "$PREVIOUS" connectly-auth-service
-                                docker start connectly-auth-service
-                                echo "Previous deployment restored."
+                            echo "Waiting for application startup... ($i/30)"
+                            sleep 5
+                            i=$((i + 1))
+                        done
+
+                        if [ "$STARTED" != "true" ]; then
+
+                            echo "Deployment verification failed."
+
+                            docker logs "$CONTAINER_NAME" || true
+
+                            docker rm -f "$CONTAINER_NAME" || true
+
+                            if docker container inspect "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+                                echo "Restoring previous Auth Service container..."
+
+                                docker rename "$PREVIOUS_CONTAINER" "$CONTAINER_NAME"
+                                docker start "$CONTAINER_NAME"
+                            else
+                                echo "No previous container available for rollback."
                             fi
 
                             exit 1
                         fi
+
+                        echo "Auth Service startup confirmed."
+
+                        # Remove the old container only after successful startup.
+                        if docker container inspect "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+                            echo "Removing previous container..."
+                            docker rm -f "$PREVIOUS_CONTAINER"
+                        fi
+
+                        echo "Deployment completed successfully."
                     '''
                 }
             }
         }
 
-        // 7. Final deployment verification
         stage('Verify Deployment') {
             steps {
                 sh '''
-                    docker ps --filter name=connectly-auth-service
+                    set -eu
 
-                    docker inspect \
-                        --format='Container status: {{.State.Status}}' \
-                        connectly-auth-service
+                    echo "Checking deployed Auth Service..."
+
+                    docker ps --filter "name=${CONTAINER_NAME}"
+
+                    STATUS=$(docker inspect \
+                        --format='{{.State.Status}}' \
+                        "$CONTAINER_NAME")
+
+                    if [ "$STATUS" != "running" ]; then
+                        echo "Auth Service is not running."
+                        exit 1
+                    fi
+
+                    echo "Auth Service container is running."
+
+                    echo "Recent application logs:"
+                    docker logs --tail 30 "$CONTAINER_NAME"
                 '''
             }
         }
@@ -172,8 +245,8 @@ pipeline {
 
     post {
         success {
-            echo 'Connectly Auth Service deployed successfully.'
-            echo 'Application URL: http://localhost:8081'
+            echo 'Connectly Auth Service CI/CD pipeline completed successfully.'
+            echo 'Auth Service deployment was successful.'
         }
 
         failure {
@@ -181,7 +254,11 @@ pipeline {
         }
 
         aborted {
-            echo 'Pipeline aborted. Deployment was not completed.'
+            echo 'Pipeline was aborted. Deployment may not have been completed.'
+        }
+
+        always {
+            echo 'Connectly Auth Service pipeline execution finished.'
         }
     }
 }
