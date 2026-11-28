@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -14,9 +15,10 @@ pipeline {
             }
         }
 
-        stage('Verify Java') {
+        stage('Verify Java and Docker') {
             steps {
                 sh 'java -version'
+                sh 'docker --version'
             }
         }
 
@@ -41,15 +43,28 @@ pipeline {
                 }
             }
         }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                        -t connectly-auth-service:${BUILD_NUMBER} \
+                        -t connectly-auth-service:latest \
+                        -f backend/auth-service/Dockerfile \
+                        backend/auth-service
+                '''
+            }
+        }
     }
 
     post {
         success {
             echo 'Auth Service CI completed successfully.'
+            echo 'Docker image created successfully.'
         }
 
         failure {
-            echo 'Auth Service CI failed. Check the build logs.'
+            echo 'Auth Service CI/CD pipeline failed. Check the build logs.'
         }
     }
 }
