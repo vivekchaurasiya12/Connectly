@@ -1,5 +1,12 @@
+
 package com.connectly.auth.auth.api.dto;
 
-public class RegisterResponse {
-    
+import java.util.UUID;
+
+public record RegisterResponse(
+        UUID accountId,
+        UUID userId,
+        String accountStatus,
+        String message
+) {
 }
