@@ -4,13 +4,13 @@ package com.connectly.auth.exception;
 import java.time.Instant;
 import java.util.UUID;
 
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -48,6 +48,48 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_REQUEST,
                 "INVALID_REQUEST",
                 "Request body is invalid or missing"
+        );
+    }
+
+    @ExceptionHandler(AccountAlreadyExistsException.class)
+    public ResponseEntity<ApiError> handleAccountAlreadyExists(
+            AccountAlreadyExistsException ex) {
+
+        return buildResponse(
+                HttpStatus.CONFLICT,
+                "ACCOUNT_ALREADY_EXISTS",
+                ex.getMessage()
+        );
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiError> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex) {
+
+        Throwable cause = ex;
+
+        while (cause != null) {
+
+            if (cause instanceof ConstraintViolationException constraintEx
+                    && "uq_account_login_identifier".equals(
+                            constraintEx.getConstraintName())) {
+
+                return buildResponse(
+                        HttpStatus.CONFLICT,
+                        "ACCOUNT_ALREADY_EXISTS",
+                        "An account with this email already exists"
+                );
+            }
+
+            cause = cause.getCause();
+        }
+
+        log.error("Database integrity constraint violation", ex);
+
+        return buildResponse(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "An unexpected error occurred"
         );
     }
 

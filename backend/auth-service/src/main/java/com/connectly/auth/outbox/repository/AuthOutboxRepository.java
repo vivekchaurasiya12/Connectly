@@ -1,5 +1,11 @@
+
 package com.connectly.auth.outbox.repository;
 
-public class AuthOutboxRepository {
-    
+import com.connectly.auth.outbox.domain.AuthOutboxEvent;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.UUID;
+
+public interface AuthOutboxRepository
+        extends JpaRepository<AuthOutboxEvent, UUID> {
 }
