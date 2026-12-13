@@ -80,9 +80,9 @@ goto :wait_for_postgres
 
 echo PostgreSQL is ready.
 
-REM 7. Start Auth Service
+REM 7. Start Auth Service with development profile
 echo.
-echo [3/3] Starting Auth Service...
+echo [3/3] Starting Auth Service in DEV mode...
 
 cd /d "%ROOT%\backend\auth-service"
 
@@ -90,6 +90,8 @@ if not exist "mvnw.cmd" (
     echo ERROR: Maven Wrapper not found.
     goto :error
 )
+
+set "SPRING_PROFILES_ACTIVE=dev"
 
 call mvnw.cmd spring-boot:run
 
